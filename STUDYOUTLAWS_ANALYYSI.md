@@ -705,7 +705,177 @@ kiertotie niihin on aina sama: älä liity peliin, käytä quiz-linkkiä.
 
 ---
 
-## 16. Lähteet
+## 16. Miten Answer Solver saa vastaukset – kooditaso
+
+Tämä luku perustuu client-bundlejen purkuun ja endpoint-testaukseen. Tärkein johtopäätös
+tulee heti: **client ei hae vastauksia mistään itse.** Se lähettää yhden pyynnön ja
+renderöi palvelimen palauttaman valmiin listan.
+
+### 16.1 Arkkitehtuuri
+
+```
+selain ──POST /api/v1/dashboard/kahoot/answer-solver/run──▶ palvelin
+                                                              │
+                                        ┌─────────────────────┼─────────────────────┐
+                                        ▼                     ▼                     ▼
+                                  lähde-resolveri      vastausvarasto        AI-fallback
+                                  (PIN/quiz-ID/        (kuratoitu +          (Groq,
+                                   challenge)           välimuisti)           OpenAI-yhteensopiva)
+                                        └─────────────────────┼─────────────────────┘
+                                                              ▼
+selain ◀── { result: { questions: [...] } } ──────────────────┘
+```
+
+Clientin tehtävä on siis vain: lue syöte → lähetä → näytä. Kaikki "äly" on palvelimella.
+
+### 16.2 Löydetyt endpointit (testattu)
+
+| Endpoint | Metodi | Tila |
+|---|---|---|
+| `/api/v1/dashboard/kahoot/answer-solver/run` | POST | **401 ilman sessiota → on olemassa** |
+| `/api/v1/dashboard/{platform}/{tool}/history` | GET | bundle |
+| `/api/v1/dashboard/preload` | GET | 401 ilman sessiota |
+| `/api/v1/free-lookup/allowance` | GET | 404 (vanha reitti, poistettu) |
+| `/api/v1/free-lookup/{platform}` | POST | 404 (vanha reitti, poistettu) |
+
+Bundleissä on siis vielä vanha `free-lookup`-polku (julkinen captcha-suojattu widget
+markkinointisivuilla), mutta tuotannossa se on korvattu `/dashboard/.../run`-reitillä.
+Vanhassa koodissa näkyy myös sen aikainen semantiikka, joka on yhä hyödyllinen:
+`FREE_LOOKUP_IN_PROGRESS`, `FREE_LOOKUP_TIMED_OUT`, `FREE_LOOKUP_UNAVAILABLE`,
+`FREE_LOOKUP_USED` ja **100 sekunnin client-timeout** (`1e5` ms).
+
+### 16.3 Pyyntö ja vastaus
+
+Vanhan reitin perusteella (rakenne on sama, reitti vain vaihtui):
+
+```http
+POST /api/v1/dashboard/kahoot/answer-solver/run
+Content-Type: application/json
+Cookie: <sessio>
+
+{ "source": "1472216", "captcha_token": "<hCaptcha>" }
+```
+
+Vastauksen muoto clientin renderöijän mukaan:
+
+```js
+{
+  success: true,
+  result: {
+    success: boolean,
+    summary: string,          // esim. "14 of 14 answered"
+    questions: [{
+      id / questionId,
+      number,
+      question,
+      type,                   // quiz | true_false | multiple_select_quiz | type_answer | ...
+      correctAnswers: [ "..." ],
+      answerMetadata: {
+        kahoot: { unscored: boolean, ... }   // poll/pin tms. joita ei pisteytetä
+      },
+      timeMs                   // videokysymyksissä (Edpuzzle)
+    }]
+  }
+}
+```
+
+### 16.4 Provenance-malli – tärkein löydös
+
+Jokaisella kysymyksellä on **lähdemerkintä**, ja UI näyttää sen badgeina. Clientin
+tilakone:
+
+| Tila | Ehto | Badge UI:ssa |
+|---|---|---|
+| `unanswered` | ei `correctAnswers` | – |
+| `unscored` | `answerMetadata.kahoot.unscored === true` eikä vastausta | "Unscored" |
+| `ai` | palvelin merkitsi AI:ksi | **"AI-assisted"** + **"Review recommended"** + "Answer only" / "Full solve available" |
+| `computed` | johdettu deterministisesti | **"Deterministically verified"** |
+| `provider` | suoraan alustan datasta | **"Provider verified"** + **"Direct platform data"** |
+| `submitted` | käyttäjän lähettämä | "Submitted" + "Platform recorded" |
+| `verified` | vastaus löytyy, lähde tuntematon | "Answer returned" + "Source unspecified" |
+
+Tämä on suoraan se vastaus kysymykseen "mistä vastaukset tulevat": **palvelin kertoo
+jokaiselle kysymykselle, tuliko vastaus alustalta, laskettiinko se, vai keksikö AI sen.**
+Se on samalla rehellisyysominaisuus – ja paljastaa, että AI-fallback on oikeasti käytössä
+osalle kysymyksistä.
+
+### 16.5 Vaihtoehtojen muoto ja väri
+
+```js
+shapes = [
+  { color: "red",    name: "Red triangle" },
+  { color: "blue",   name: "Blue diamond" },
+  { color: "yellow", name: "Yellow circle" },
+  { color: "green",  name: "Green square" },
+]
+```
+
+- Totta/epätotta-kysymyksissä tekstiarvo `"true"` mäpätään **siniseen vinoneliöön** ja
+  `"false"` **punaiseen kolmioon** – eli Kahootin vakiovärit.
+- Muoto/väri renderöidään vain kun: alusta on `kahoot`, vaihtoehtoja on 2–4 ja
+  kysymystyyppi on `quiz | multiple_select_quiz | mc | true_false`.
+- Muihin alustoihin (Blooket, Wayground) ei piirretä muotoja, koska niillä ei ole samaa
+  vakiovärikoodausta.
+
+### 16.6 Kysymystyyppien normalisointi
+
+| Raaka tyyppi | Näytetty nimi |
+|---|---|
+| `true_false` | True / false |
+| `multiple_select_quiz`, `multiple_select`, `multiple_select_poll`, `multiple` | Multiple select |
+| `type_answer`, `typing` | Type answer |
+| `open_ended` | Open ended |
+| `word_cloud` | Word cloud |
+| `brainstorming`, `brainstorm` | Brainstorm |
+| `pin_it` | Pin it |
+| (parillinen data) | Matching pair |
+
+Eli palvelin normalisoi eri alustojen kysymystyypit yhteiseen sanastoon ja client vain
+suomentaa ne UI-teksteiksi.
+
+### 16.7 "Copy answers" -formaatti
+
+```js
+`${number}. ${question}\nAnswer: ${correctAnswers.join(", ")}`
+```
+
+Eli leikepöydälle menee puhdas teksti, ei HTML:ää – helppo liittää mihin tahansa.
+`(correct)`-merkintää käytetään vaihtoehtolistauksissa, joissa oikea pitää erottaa.
+
+### 16.8 Virhepolku
+
+| Koodi | Merkitys |
+|---|---|
+| `FREE_LOOKUP_IN_PROGRESS` | palvelimella ajo kesken (vanha malli: client odotti) |
+| `FREE_LOOKUP_TIMED_OUT` | 100 s ylittyi → "The lookup took too long and was stopped." |
+| `FREE_LOOKUP_UNAVAILABLE` | vastauksia ei saatu |
+| `FREE_LOOKUP_USED` | creditit käytetty |
+| `NETWORK_ERROR` | "Failed to fetch" |
+
+Virhetekstit tulevat erillisestä `dashboard-error-copy`-moduulista, joka mäppää koodin
+ihmiskieliseksi otsikoksi + ohjeeksi. Sama moduuli palvelee kaikkia alustoja.
+
+### 16.9 Mitä clientistä ei voi tietää
+
+- **Mistä data fyysisesti tulee**: onko välimuisti Postgresissä, Redisissä vai molemmissa.
+- **Miten Kahootilta kysytään**: onko kyse julkisesta quiz-datasta, live-pelistä
+  (join-protokolla) vai molemmista.
+- **Milloin AI:ta käytetään**: kynnys ja prompti.
+- **Miten vastausvarasto on rakennettu**: kuka sen kuratoi ja miten se päivittyy.
+
+Nämä näkyvät vain palvelimen koodista, jota ei ole julkisesti saatavilla.
+
+### 16.10 Johtopäätös
+
+"Answer solver" on **ohut client + raskas backend**. Vastaukset eivät synny selaimessa
+eikä niitä lasketa käyttäjän koneella. Clientin ainoa tehtävä on välittää syöte ja näyttää
+palvelimen palauttama lista provenance-badgeineen. Tästä seuraa myös, että **live-testi
+oikealla Kahootilla ei paljastaisi lisää siitä, miten vastaukset saadaan** – se näyttäisi
+vain ajoituksen ja sen, millaisia badgeja tuore data saa.
+
+---
+
+## 17. Lähteet
 
 Julkiset sivut ja API:t haettu 2026-11-30 ilman kirjautumista; luku 15 kerätty
 kirjautuneena testitilillä (`jamielblomqvist1@gmail.com`).
