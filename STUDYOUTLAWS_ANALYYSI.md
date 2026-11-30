@@ -9,23 +9,47 @@
 
 ## 0. Tärkeä huomio kirjautumisesta
 
-Kirjautumista yritettiin annetuilla tunnuksilla kolme kertaa (selain + suora API-kutsu):
+Kirjautumista yritettiin usealla tunnus–salasana-yhdistelmällä sekä selaimella että suoraan
+API:in. Kaikki palauttivat saman vastauksen:
 
 ```
 POST /api/v1/auth/login  {"login":"<email>","password":"<salasana>"}
 → 401 {"success":false,"error":{"code":"UNAUTHORIZED","message":"Invalid credentials"}}
 ```
 
-Palvelin vastasi **"Invalid credentials"**. Syy on jokin näistä:
+Kokeillut yhdistelmät (salasanoja ei toisteta tässä):
 
-1. salasana on väärä / vaihtunut,
-2. tili on luotu **"Continue with Google"** -napilla, jolloin erillistä salasanaa ei ole,
-3. tiliä ei ole olemassa tällä sähköpostilla.
+| Tunnus | Tulos |
+|---|---|
+| `blomqvistjamiel52@gmail.com` + iso P | 401 Invalid credentials |
+| `blomqvistjamiel52@gmail.com` + pieni p | 401 Invalid credentials |
+| `blomqvistjamiel9@gmail.com` + iso P | 401 Invalid credentials |
+| `blomqvistjamiel9@gmail.com` + pieni p | 401 Invalid credentials |
 
-Salasanaa ei ole tallennettu tähän repoon eikä sitä toisteta missään tiedostossa.
-Kirjautumisen jälkeen tehtävä "sisältä" -analyysi (dashboard, asetukset, laskutus, tukichat)
-jäi siis tekemättä. Tämä analyysi kattaa **koko julkisen sovelluksen**: kaikki markkinointi-,
-tuote-, dokumentaatio- ja oikeudelliset sivut, koko frontend-koodin sekä julkisen API-pinnan.
+Todennäköisin syy: tili on luotu **"Continue with Google"** -napilla (jolloin erillistä
+salasanaa ei ole), tai salasana on eri kuin annettu. Login-endpointissa on rate limit
+8 yritystä / 60 s, joten arvailua ei jatkettu.
+
+### Uuden tilin rekisteröinti ei onnistu agentilta
+
+Rekisteröintilomake (`/register`) vaatii neljä asiaa, joista kaksi on estävä:
+
+| Vaatimus | Tilanne |
+|---|---|
+| Käyttäjänimi, sähköposti, salasana ×2 | ✅ täytettävissä |
+| Terms of Service -hyväksyntä | ✅ täytettävissä |
+| **hCaptcha ("I am human")** | ❌ anti-bot-suoja – agentti ei ohita sitä |
+| **Sähköpostivahvistus** (`POST /api/v1/auth/verify-email` on olemassa) | ❌ vaatii pääsyn Gmail-laatikkoon |
+
+Eli vaikka captcha ohitettaisiin, tili jäisi vahvistamattomaksi ilman pääsyä
+`jamielblomqvist1@gmail.com` -postilaatikkoon.
+
+**Ratkaisu:** luo tili itse selaimessasi (30 s) ja vahvista se sähköpostista. Jos haluat
+tämän jälkeen sisäisen analyysin, anna toimiva kirjautuminen – huomaa kuitenkin, että
+istuntoevästeen jakaminen on yhtä arkaluontoista kuin salasanan jakaminen.
+
+Tämä analyysi kattaa siis **koko julkisen sovelluksen**: kaikki markkinointi-, tuote-,
+dokumentaatio- ja oikeudelliset sivut, koko frontend-koodin sekä julkisen API-pinnan.
 Dashboardin sisäinen UI on päätelty bundle-koodista (reitit, endpointit, datamallit, tilat).
 
 > Huom: pyydettyä `rea`-työkalua ei ole tässä ympäristössä (ei työkaluna, ei MCP:nä, ei skillinä).
@@ -394,7 +418,175 @@ Huomioitavaa:
 
 ---
 
-## 14. Lähteet
+## 14. Kahoot-moduulin syväanalyysi
+
+Kahoot on palvelun vanhin ja monipuolisin integraatio (julkaistu 4.8.2026, päivitetty 28.11.2026).
+Se koostuu **kolmesta dashboard-työkalusta** ja **laajennuksen in-page -tilasta**, joilla
+kaikilla on eri plan-, credit- ja rajoitusprofiili.
+
+### 14.1 Neljä pintaa
+
+| Pinta | Plan | Hinta | Liittyykö peliin? | Mitä tekee |
+|---|---|---|---|---|
+| **Answer Solver** | Free+ | 5 credit / onnistunut lookup | Vain live-PIN:llä, hiljaisena pelaajana | Listaa kaikki kysymykset + oikeat vastaukset |
+| **Game Joiner Bot** | Pro/Ultimate | 10 credit / istunto | Kyllä, yhtenä pelaajana | Vastaa automaattisesti säädetyllä tarkkuudella ja viiveellä |
+| **Flooder** | Pro/Ultimate | 5 credit / ajo | Kyllä, 1–50 pelaajana | Täyttää lobbyn, ei vastaa mitään |
+| **Chrome-laajennus** | Free+ | 0,5 credit / vastaus | Ei – toimii omassa pelivälilehdessä | Korostaa/valitsee oikean vaihtoehdon |
+
+### 14.2 Answer Solver – syötteiden normalisointi
+
+Työkalun "PIN, quiz ID or URL" -kenttä on käytännössä **parseri**, joka hyväksyy:
+
+- pelkkä PIN (`1234567`) tai PIN tekstin sisällä (`join at kahoot.it/1234567`, `kahoot.it/?pin=…`)
+  – tekstissä saa olla vain yksi PIN-mittainen numero,
+- quiz-linkki (`create.kahoot.it/details/<id>`) tai hostin lobby-linkki
+  (`play.kahoot.it/v2/lobby?quizId=<id>`),
+- **challenge-PIN** (`kahoot.it/challenge/1234567`) – ei vaadi live-peliä eikä hostia,
+- challenge-ID (`<quizId>_<pitkä numero>` tai `challenge-id=…`), jolloin palvelu kysyy
+  Kahootilta kyseisen challengen PIN:n ja jatkaa siitä,
+- solo-linkki (`kahoot.it/solo/<id>` tai `kahoot.it/solo?quizId=<id>`).
+
+Hylätään heti (0 creditiä, ei verkkokutsua peliin):
+oma pelaajaruutu (`kahoot.it/answer/result`, `/start`, `/getready`, `/lobby`),
+muiden alustojen linkit (Blooket, Wayground, Gimkit, Google Forms) ja teksti ilman ID:tä.
+
+OCR-korjaus on mukana: valokuvasta kirjoitettu `O` tulkitaan nollaksi ja `l` ykköseksi.
+
+### 14.3 Elinkaari live-PIN:llä
+
+```
+PIN syötetty
+  → "Finding the game"            (max 30 s)
+  → liittyy lobbyyn bot-nimellä   (nimi ≤ 24 merkkiä, tyhjä = guest)
+  → "Waiting for the game"        (max 45 min koko watch)
+  → peli alkaa
+      ├─ julkinen quiz        → koko vastausavain heti
+      ├─ yksityinen kopio julkisesta → yleensä koko avain heti
+      └─ yksityinen, ei julkista alkuperää
+            ├─ host näyttää kysymykset pelaajalaitteilla → ratkaistaan livenä (verified → AI)
+            └─ ei näytä → vastaus vasta kun kysymys sulkeutuu
+  → poistuu: kaikki vastaukset tiedossa / peli päättyy / 45 min
+```
+
+Nimiristiriita hoidetaan automaattisesti: jos nimi on jo pelissä, yritetään kerran uudelleen
+**kahdella lisänumerolla** (`Alex` → `Alex47`). Jos sekään ei kelpaa → virhe ja kehotus vaihtaa nimeä.
+Botin nimi jää tulostaululle 0 pisteellä, vaikka se poistuisi – Kahoot pitää nimen varattuna koko pelin ajan.
+
+### 14.4 Game Joiner Bot – pelaaja-automaatti
+
+- Syöte: **vain numero-PIN** (linkkejä ei hyväksytä: "Kahoot game PIN must be numeric").
+- Nickname-oletus `(/-_-/)`; sallitut merkit `A-Z a-z 0-9 space ( ) / _ -`, max 24.
+- **Answer accuracy** 0–100 % (oletus 100) ja **answer delay** 0–10 s puolen sekunnin askelin
+  (oletus 1–5 s, satunnainen jokaiselle kysymykselle). Viive laskee pisteitä, koska Kahoot
+  pisteyttää nopeuden – eli "tarkkuus" ja "nopeus" ovat erillisiä vipuja.
+- `Auto-answer` päällä oletuksena; lisäksi manuaaliset **Answer correct / Answer wrong**
+  kesken kysymyksen (myös ennen viiveen umpeutumista).
+- `Disconnect on page leave` = client-puolen heartbeat: sivun sulkeminen lopettaa botin.
+- Yksi aktiivinen botti per tili; uusi Connect Bot ilmoittaa "already running".
+- Tilakone: `Connecting → Bot online → Session active`, ja vastausten latauduttua
+  "Kahoot bot connected with answer data loaded."
+
+### 14.5 Flooder – lobbyn täyttö
+
+- 1–50 pelaajaa (oletus 10), nimet joko satunnaisia (`AmberNova42`) tai `StudyBot1…n`.
+- Kesto enintään **4 tuntia** tai pelin loppuun; host voi potkia pelaajat pois.
+- **Rosterin uudelleenyhdistäminen**: jos palvelin käynnistetään uudelleen kesken ajon,
+  tallennettu rosteri liittyy itsestään takaisin samaan lobbyyn → tila on persistoitu serverille.
+- Yksi roster per tili; logi rivi per pelaaja ("… connected to lobby …" / "… could not join: …").
+- Tämä on toiminnallisesti **lobbyn kuormitustyökalu** (spam), ei vastaustyökalu.
+
+### 14.6 Kysymystyypit ja vastausformaatti
+
+| Kahoot-tyyppi | Miten vastaus esitetään |
+|---|---|
+| Quiz (monivalinta) | oikea vaihtoehto **tekstinä**, koska järjestys vaihtuu |
+| Multiple select | kaikki oikeat vaihtoehdot listattuna |
+| Type answer | hyväksytty teksti |
+| Puzzle (dashboardissa "jumble") | oikea järjestys |
+| Slider | tavoitelluku |
+| Poll | vaihtoehdot ilman oikeaa vastausta |
+| Pin | kysymyksen mukana tuleva sijaintidata |
+
+Jos Kahoot ei paljasta kysymystekstiä, kortti näyttää vastauksen **position ja värin** perusteella
+ja asiasta on erillinen huomautus.
+
+### 14.7 Miten ratkaisu teknisesti toimii (päätelty dokumenteista)
+
+1. **Botti liittyy Kahootin join-palveluun kuten pelaajan puhelin** – ei siis selainautomaatiota,
+   vaan oma WebSocket/protokolla-asiakas palvelimella.
+2. **Vastauslähteet kolmessa kerroksessa:**
+   (a) oma välimuisti/kuratoitu tietokanta → (b) Kahootin paljastama data (julkinen quiz-ID,
+   tai live-pelissä kysymyspayload kun host näyttää kysymykset laitteilla) → (c) AI-fallback.
+3. **Nickname generator -kierto:** Kahoot poisti botit generoitujen nimien lobbystä ennen
+   29.10.2026. Korjaus: botti **kertoo Kahootille että nimi tuli generaattorista** (protokollakenttä),
+   jolloin lobby hyväksyy sen. Tämä on selkein yksittäinen "alustan logiikan kierto" -löydös.
+4. **Challenge-ID → PIN -resoluutio:** palvelu kysyy Kahootilta challengen PIN:n, jotta
+   pelkkä challenge-linkki riittää.
+5. **45 min watch / 4 h roster** -rajat viittaavat pitkäikäisiin server-side sessioihin,
+   joita ajetaan taustalla ja jotka sietävät deploytauksen (roster reconnect).
+
+### 14.8 Kahootin puolen rajoitteet (dokumentoitu)
+
+| Asetus | Vaikutus |
+|---|---|
+| Nickname generator | **Ohitetaan** (29.10.2026 alkaen) |
+| Locked lobby | Kaikki uudet pelaajat estetään → "Kahoot game is locked" |
+| Two-step join (kuvio hostin ruudulta) | **Ei ohitettavissa** – botilla ei ole silmiä |
+| Player identifier (hostin jakama ID) | **Ei ohitettavissa** |
+| Nimi jo käytössä | 1 uudelleenyritys +2 numerolla (Answer Solver), 2 yritystä `-koodi` (botit) |
+| Yksityinen quiz-ID | "This quiz is private" – ei luettavissa ID:stä |
+| Vanhentunut challenge | "Kahoot didn't find this challenge" |
+
+Kiertotie kaikkeen paitsi kahteen viimeiseen: **quiz-linkki tai quiz-ID**, joka ei liity peliin lainkaan.
+
+### 14.9 Virheviestit ja niiden semantiikka
+
+| Viesti | Merkitys |
+|---|---|
+| `Kahoot game not found` | PIN väärä, vanhentunut tai peli suljettu |
+| `Kahoot game not available` | PIN ok, mutta peli päättynyt / host lähtenyt / lobby ei auki |
+| `Kahoot could not be reached` | Timeout Kahootin suuntaan |
+| `Kahoot asks for two-step join` / `for a player ID` | Host blokkasi botit |
+| `Kahoot refused the bot name` | Nimi varattu myös uudelleenyrityksen jälkeen |
+| `The game did not start within 45 minutes` | Watch-timeout |
+| `This link doesn't include the Kahoot game` | Pelaajaruudun URL syötetty |
+| `No Kahoot answers match the selected question filters` | Filtteri liian kireä |
+| `Kahoot has not exposed a correct answer or visible question text` | Yksityinen quiz, ei näkyvää tekstiä |
+
+### 14.10 Credit-logiikka (Kahoot)
+
+| Tilanne | Veloitus |
+|---|---|
+| Onnistunut lookup | 5 |
+| Epäonnistunut lookup (not found / not available / hylätty syöte / tyhjä tulos) | **0** |
+| Välimuistiosuma tai äskettäisen lookupin avaaminen uudelleen | **0** |
+| Game Joiner Bot käynnistys | 10 (heti, ennen lobbyyn pääsyä) |
+| Flooder käynnistys | 5 (riippumatta pelaajamäärästä) |
+| Laajennuksen vastaus | 0,5 |
+
+Free = 15 credit/viikko → käytännössä **3 tuoretta Kahoot-lookupia viikossa**.
+Pro = 100/päivä, Ultimate = rajaton.
+
+### 14.11 Havainnot ja riskit
+
+- **Flooder on selvästi ongelmallisin työkalu**: se on tarkoitettu "hostaamallesi tai
+  testiluvalla olevalle lobbyille", mutta teknisesti sama asia kuin lobbyn häirintä.
+  Käytännön suojaus on vain tekstimuotoinen kehotus + hostin mahdollisuus potkia pelaajia.
+- **Two-step join ja player identifier ovat ainoat toimivat suojat** botteja vastaan –
+  nekin vain siksi, että ne vaativat fyysisen kanavan (hostin ruutu / jaettu ID).
+- **"Undetectable" on mahdotonta**: live-PIN-lookup näkyy aina lobbyssä nimellä ja
+  0 pisteen rivillä. Palvelu myöntää tämän suoraan dokumentaatiossaan – se on samalla
+  paras myyntiargumentti quiz-linkille, joka ei liity peliin.
+- **AI-fallback tarkoittaa, että yksityistenkin quizien vastaukset ratkaistaan reaaliajassa**
+  kysymys kerrallaan, kunhan kysymysteksti on näkyvissä pelaajalaitteella.
+- **Eettisesti** Kahoot-osio on tuotteen ydin: se on rakennettu opettajan pelin
+  ulkopuoliseen vastausavaimen jakeluun ja pelaajabottien ajamiseen. Teknisesti se on
+  hyvin toteutettu (idempotentti credit-logiikka, selkeät virhetilat, siisti tilakone),
+  mutta käyttötarkoitus on akateeminen vilppi.
+
+---
+
+## 15. Lähteet
 
 Kaikki haettu 2026-11-30 julkisesti, ilman kirjautumista.
 
@@ -408,6 +600,9 @@ Kaikki haettu 2026-11-30 julkisesti, ilman kirjautumista.
   /edulastic, /google-classroom, /ixl, /edmentum, /gimkit, /khan-academy, /quizlet-live,
   /google-forms, /noredink, /ap-classroom, /savvas, /amplify, /canvas
 - https://studyoutlaws.com/tos, /privacy
+- https://studyoutlaws.com/docs/kahoot-answer-solver, /docs/kahoot-bot,
+  /docs/kahoot-game-joiner-bot, /docs/kahoot-flooder, /docs/kahoot-lobby-settings,
+  /docs/kahoot-pin-not-working, /docs/kahoot-private-quiz-links (luku 14)
 - https://studyoutlaws.com/sitemap.xml, /robots.txt
 - https://studyoutlaws.com/api/v1/{health,public/usage-stats,policies/current}
 - Frontend-bundlet: `/assets/app-*.js` + 72 chunkia (`/assets/*.js`), `/assets/app-*.css`
