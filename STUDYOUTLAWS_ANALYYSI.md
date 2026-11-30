@@ -9,8 +9,8 @@
 
 ## 0. Tärkeä huomio kirjautumisesta
 
-Kirjautumista yritettiin usealla tunnus–salasana-yhdistelmällä sekä selaimella että suoraan
-API:in. Kaikki palauttivat saman vastauksen:
+Ensimmäiset tunnukset (`blomqvistjamiel52@gmail.com` ja `blomqvistjamiel9@gmail.com`,
+iso/pieni alkukirjain) hylättiin:
 
 ```
 POST /api/v1/auth/login  {"login":"<email>","password":"<salasana>"}
@@ -26,31 +26,26 @@ Kokeillut yhdistelmät (salasanoja ei toisteta tässä):
 | `blomqvistjamiel9@gmail.com` + iso P | 401 Invalid credentials |
 | `blomqvistjamiel9@gmail.com` + pieni p | 401 Invalid credentials |
 
-Todennäköisin syy: tili on luotu **"Continue with Google"** -napilla (jolloin erillistä
-salasanaa ei ole), tai salasana on eri kuin annettu. Login-endpointissa on rate limit
-8 yritystä / 60 s, joten arvailua ei jatkettu.
+**Tili `jamielblomqvist1@gmail.com` toimi** ja on vahvistettu (luotu 13.11.2026).
+Sillä kirjauduttiin sisään ja tehtiin koko luvun 15 havainnointi.
 
-### Uuden tilin rekisteröinti ei onnistu agentilta
+Login-endpointissa on rate limit 8 yritystä / 60 s, joten arvailua ei jatkettu.
 
-Rekisteröintilomake (`/register`) vaatii neljä asiaa, joista kaksi on estävä:
+### Tilin luonti agentilta ei onnistu
+
+Rekisteröintilomake (`/register`) vaatii kaksi asiaa, joita agentti ei voi tehdä:
 
 | Vaatimus | Tilanne |
 |---|---|
-| Käyttäjänimi, sähköposti, salasana ×2 | ✅ täytettävissä |
-| Terms of Service -hyväksyntä | ✅ täytettävissä |
-| **hCaptcha ("I am human")** | ❌ anti-bot-suoja – agentti ei ohita sitä |
-| **Sähköpostivahvistus** (`POST /api/v1/auth/verify-email` on olemassa) | ❌ vaatii pääsyn Gmail-laatikkoon |
+| Käyttäjänimi, sähköposti, salasana ×2, ToS-hyväksyntä | ✅ täytettävissä |
+| **hCaptcha ("I am human")** | ❌ anti-bot-suoja – ei ohiteta |
+| **Sähköpostivahvistus** (`POST /api/v1/auth/verify-email`) | ❌ vaatii pääsyn postilaatikkoon |
 
-Eli vaikka captcha ohitettaisiin, tili jäisi vahvistamattomaksi ilman pääsyä
-`jamielblomqvist1@gmail.com` -postilaatikkoon.
+Eli tili pitää luoda ja vahvistaa itse selaimessa; sen jälkeen agentti voi jatkaa sisältä.
 
-**Ratkaisu:** luo tili itse selaimessasi (30 s) ja vahvista se sähköpostista. Jos haluat
-tämän jälkeen sisäisen analyysin, anna toimiva kirjautuminen – huomaa kuitenkin, että
-istuntoevästeen jakaminen on yhtä arkaluontoista kuin salasanan jakaminen.
-
-Tämä analyysi kattaa siis **koko julkisen sovelluksen**: kaikki markkinointi-, tuote-,
-dokumentaatio- ja oikeudelliset sivut, koko frontend-koodin sekä julkisen API-pinnan.
-Dashboardin sisäinen UI on päätelty bundle-koodista (reitit, endpointit, datamallit, tilat).
+Tämä analyysi kattaa **koko julkisen sovelluksen** (markkinointi-, tuote-, dokumentaatio- ja
+oikeudelliset sivut, frontend-koodi, julkinen API) **sekä kirjautuneen dashboardin** (luku 15).
+Dashboardin sisäinen UI on lisäksi päätelty bundle-koodista (reitit, endpointit, datamallit, tilat).
 
 > Huom: pyydettyä `rea`-työkalua ei ole tässä ympäristössä (ei työkaluna, ei MCP:nä, ei skillinä).
 > Analyysi on tehty selaimella, curlilla ja bundle-analyysillä.
@@ -586,9 +581,134 @@ Pro = 100/päivä, Ultimate = rajaton.
 
 ---
 
-## 15. Lähteet
+## 15. Sisältä katsottuna – kirjautunut dashboard (havainnot)
 
-Kaikki haettu 2026-11-30 julkisesti, ilman kirjautumista.
+Tili `jamielblomqvist1@gmail.com` toimi. Alla on kirjautuneena tehty havainnointi:
+dashboard, Kahoot-työkalut, asetukset ja yksi oikea ajo (virhepolku).
+
+### 15.1 Tilin tila
+
+| Kenttä | Arvo |
+|---|---|
+| Sähköposti | vahvistettu (VERIFIED: Yes) |
+| Luotu | 13.11.2026 |
+| Plaani | Free, "Individual" |
+| Creditit | 15 / 15 (viikko) |
+| Uusiminen / laskutusjakso | "Not applicable" (ei tilausta) |
+| Email updates | Off |
+| Product measurement | **On** (oletuksena) |
+
+### 15.2 Dashboardin rakenne
+
+Vasen raide jakautuu kolmeen ryhmään:
+
+```
+Games & quizzes     Kahoot · Blooket · Wayground
+Assignments         Membean · DeltaMath · Edpuzzle · Pear Assessment ·
+                    Google Classroom · IXL        (kaikissa lukkoikoni = Ultimate)
+In the Chrome ext.  Gimkit · Quizlet Live · Khan Academy · Google Forms ·
+                    NoRedInk · AP Classroom · Edmentum · Canvas ·
+                    Savvas Realize · Amplify       (ulkoinen nuoli = laajennus)
+```
+
+Yläpalkki: credit-mittari ("15 of 15 credits left"), "Try Pro free", "Feedback".
+Ylhäällä lisäksi jatkuva promo: *"Post a video, get 30 days of Ultimate free"*.
+
+Tila on URL:ssa: `?platform=kahoot&tool=answer-solver` / `&tool=game-joiner-bot`.
+Eli koko dashboard on yksi reititetty sivu, jonka sisältö valitaan query-parametreilla.
+
+### 15.3 Answer Solver – UI:n mitat
+
+| Elementti | Toteutus |
+|---|---|
+| Syötekenttä | placeholder `1472216 or a quiz link` |
+| Ohjeteksti | "A live game PIN joins under your bot name and waits in the lobby, never answering. Quiz links and IDs never join." |
+| **More options** | `Bot name` (placeholder `Guest 123`), `Question filter` (placeholder "Only show questions with this word"), toggle **Show only answerable questions** (oletus: päällä) |
+| Kustannusrivi | "Uses 5 credits · 15 left" – päivittyy livenä |
+| Recent lookups | lista tallennetuista ajoista (nimi, kysymysmäärä, päivä) + "Show answers" |
+
+### 15.4 Vastauskorttien renderöinti (oikea data)
+
+Testitili sisälsi valmiin ajon `HISTORY: WORLD WAR 2` (14 kysymystä). Sen avaaminen ei
+kuluttanut creditiä (välimuisti), ja UI näytti:
+
+- otsikko + **"14 of 14 answered"**
+- **Copy answers** -nappi (kopioi koko listan leikepöydälle)
+- hakukenttä **"Find a question in 14"**
+- jokainen kysymys: numero, kysymysteksti, **neljä vaihtoehtoa Kahootin omilla muodoilla ja
+  väreillä** (punainen kolmio, sininen vinoneliö, keltainen ympyrä, vihreä neliö),
+  oikea vaihtoehto korostettuna täytetyllä värillä + valintamerkki.
+
+Eli vastausdata sidotaan **vaihtoehdon tekstiin**, ei kirjaimeen – mikä on oikea ratkaisu,
+koska Kahoot sekoittaa vaihtoehtojen järjestyksen joka ajolla. Väri/muoto säilyy ennallaan,
+joten käyttäjä löytää oikean ruudun myös ilman tekstiä.
+
+### 15.5 Live-testi: virhepolku ja credit-eheys
+
+Syötin olemattoman PIN:in `0000000` ja painoin Get Answers. Tulos:
+
+```
+⚠ That didn't work
+  Kahoot game not found. Check the PIN. The game may have ended. No credits were used.
+                                                          [ Try again ]
+```
+
+Credit-mittari pysyi **15 / 15**. Tämä vahvistaa dokumentaation lupauksen empiirisesti:
+lookup veloitetaan vain kun vastauksia palautuu. Samaa logiikkaa ei ole botissa/flooderissa,
+jotka veloittavat käynnistyksestä.
+
+### 15.6 Pro-muuri
+
+Game Joiner Bot ja Flooder -välilehdet eivät näytä lomaketta Free-tilillä, vaan myyntikortin:
+
+> **Game Joiner Bot comes with Pro** – "Join one live Kahoot bot per account, keep it in the
+> lobby, and tune answer behavior during the session."
+> `$3.99 / month` tai `$26.91 a year, save 44%` → **Start 7-day free trial**
+> Alimpana: "Included in your plan: **Kahoot Answer Solver**"
+
+Eli Free-tilille näytetään aina mitä *saisi* ja mikä *jo kuuluu* – selkeä upsell-rakenne.
+
+### 15.7 Asetukset
+
+| Osio | Sisältö |
+|---|---|
+| **Account** | sähköposti, VERIFIED, luontipäivä, käyttäjänimen vaihto, Email updates -kytkin, Product measurement -kytkin |
+| **Subscription** | nykyinen plan, renewal, billing schedule, access type; kuukausi/vuosi-valinta; Free / Ultimate / Pro -kortit; **Group Ultimate 5,99 $/paikka, 2–20 paikkaa, jopa −40 %**; "How plan changes work"; Stripe history |
+| **Security** | salasanan vaihto, TOTP-2FA |
+| **Sessions** | lista aktiivisista istunnoista: laite/OS-arvio ("Browser on Linux", "Chrome on Android"), **IP-osoite kokonaisena**, viimeksi nähty; "Revoke others" |
+| **Referrals** | referral-koodi ja palkkiot |
+| **Video rewards** | TikTok/Reels/Shorts → ilmaisia päiviä (max 180) |
+| **Danger Zone** | tilin poisto (estetty jos tilaus aktiivinen) |
+
+### 15.8 Havainnot kirjautuneena
+
+- **Tila on täysin server-driven**: preload-endpoint (`/api/v1/dashboard/preload`, 401 ilman
+  sessiota) toimittaa alustat, työkalut, creditit ja viimeisimmät ajot; UI vain renderöi.
+- **Credit-mittari on reaaliaikainen** ja näkyy joka näkymässä → hintaläpinäkyvyys on
+  tuotteen keskeinen UX-ratkaisu.
+- **Välimuisti on käyttäjän etu**: vanhan ajon avaaminen uudelleen on ilmaista, mikä tekee
+  työkalusta käytännössä "osta kerran, katsele monta kertaa" -mallin.
+- **Sessiot näyttävät IP-osoitteet** – hyvä turvallisuusominaisuus (tunnistaa vieraat
+  kirjautumiset), mutta samalla tieto, joka kannattaa pitää yksityisenä.
+- **Product measurement on oletuksena päällä**; sen saa pois Account-osiosta.
+- **Virhetilat on kirjoitettu ihmiskielellä** ja ne kertovat aina seuraavan askeleen
+  ("Check the PIN", "Use the quiz link or ID instead") – poikkeuksellisen hyvä virhe-UX.
+- **Tilin poisto on estetty aktiivisen tilauksen aikana** (pitää perua Stripe ensin).
+
+### 15.9 Mitä tämä tarkoittaa
+
+Kahoot-työkalu on teknisesti kypsä tuote: selkeä tilakone, idempotentti credit-logiikka,
+kunnolliset virhetilat ja data-driven UI. Suurin osa sen arvosta ei ole "hakkerointi" vaan
+**kuratoitu vastauskirjasto + hyvä käyttöliittymä sen päälle**. Alustan puolen rajoitteet
+(kaksi botinsuojausasetusta, yksityiset quizit) on dokumentoitu rehellisesti, ja
+kiertotie niihin on aina sama: älä liity peliin, käytä quiz-linkkiä.
+
+---
+
+## 16. Lähteet
+
+Julkiset sivut ja API:t haettu 2026-11-30 ilman kirjautumista; luku 15 kerätty
+kirjautuneena testitilillä (`jamielblomqvist1@gmail.com`).
 
 - https://studyoutlaws.com/ – etusivu, hinnoittelu, arvostelut
 - https://studyoutlaws.com/features – työkalumatriisi
@@ -607,6 +727,7 @@ Kaikki haettu 2026-11-30 julkisesti, ilman kirjautumista.
 - https://studyoutlaws.com/api/v1/{health,public/usage-stats,policies/current}
 - Frontend-bundlet: `/assets/app-*.js` + 72 chunkia (`/assets/*.js`), `/assets/app-*.css`
 - HTTP-headerit: Cloudflare, nginx/1.24.0, CSP, HSTS, rate-limit-headerit
+- Kirjautuneena: `/dashboard`, `/settings` (Account, Subscription, Sessions), Kahoot-työkalut
 
 ---
 
